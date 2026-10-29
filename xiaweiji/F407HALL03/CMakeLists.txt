@@ -50,6 +50,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/hall03_frame.c
     Core/Src/usart.c
     Core/Src/uart_tx.c
+    Core/Src/motor_rx.c
     Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_uart.c
 )
 

@@ -1,0 +1,34 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "stm32-stlink",
+      "displayName": "STM32F103C8 - ARM GCC",
+      "description": "ARM Cortex-M3 firmware; matches the VS Code ST-Link launch configuration",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-local-lowrate",
+      "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake",
+      "environment": {
+        "PATH": "C:/Users/13055/AppData/Local/stm32cube/bundles/gnu-tools-for-stm32/14.3.1+st.2/bin;C:/Users/13055/AppData/Local/stm32cube/bundles/ninja/1.13.2+st.1/bin;$penv{PATH}"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_MAKE_PROGRAM": "C:/Users/13055/AppData/Local/stm32cube/bundles/ninja/1.13.2+st.1/bin/ninja.exe",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": true,
+        "APP_LOW_RATE": true
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "stm32-stlink",
+      "displayName": "Build STM32 acquisition firmware",
+      "configurePreset": "stm32-stlink"
+    }
+  ]
+}

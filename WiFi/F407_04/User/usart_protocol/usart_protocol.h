@@ -33,6 +33,7 @@
 #define __USART_PROTOCOL_H
 
 #include "stm32f4xx_hal.h"
+#include "motor_frame.h"
 
 /* ================== 帧格式常量 ================== */
 #define FRAME_HEADER1      0xAA
@@ -122,6 +123,7 @@ extern volatile JinliaoData_TypeDef g_jinliao_data;
 extern volatile ChuliaoData_TypeDef g_chuliao_data;
 extern volatile Jinliao02Data_TypeDef g_jinliao02_data;
 extern volatile Hall01I2CData_TypeDef g_hall01_i2c_data;
+extern MotorCache g_motor_cache;
 extern volatile uint8_t  g_rx_last_frame_jinliao[10];
 extern volatile uint8_t  g_rx_last_frame_chuliao[12];
 extern volatile uint8_t  g_rx_last_frame_jinliao02[12];   /* F103jinliao02 (0x02) */

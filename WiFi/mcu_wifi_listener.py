@@ -21,7 +21,8 @@ SOCKET_TIMEOUT_S    = 3.0        # recv 超时
 CMD_INTERVAL_S      = 0.5        # $CMD 控制帧发送间隔 (s)
 
 UNIT_ID = 1
-INPUT_REGISTER_COUNT = 30
+INPUT_REGISTER_COUNT = 43
+PROTOCOL_VERSION = 0x0101
 POLL_INTERVAL_S = 0.2            # 5 Hz，给 ESP8266 AT 发送握手留出余量
 
 
@@ -40,7 +41,13 @@ def decode_signal_registers(regs):
     if len(regs) != INPUT_REGISTER_COUNT:
         raise ModbusProtocolError(
             f"expected {INPUT_REGISTER_COUNT} registers, got {len(regs)}")
+    if regs[0] != PROTOCOL_VERSION:
+        raise ModbusProtocolError(
+            f"unsupported protocol 0x{regs[0]:04X}; expected 0x{PROTOCOL_VERSION:04X}")
     valid = regs[2]
+    motor_online = bool(valid & 0x20)
+    motor_valid = [motor_online and bool(regs[35] & (1 << i)) and regs[38+i] <= 500
+                   for i in range(5)]
     return {
         "protocol_version": regs[0], "sequence": regs[1],
         "status_bitmap": regs[3],
@@ -56,6 +63,12 @@ def decode_signal_registers(regs):
         "i_hall01": {"_valid": bool(valid & 0x10), "omega1": regs[24],
                      "omega2": regs[25], "dist1": regs[26], "dist2": regs[27],
                      "dist3": regs[28], "range_status": regs[29]},
+        "motor": {"_valid": motor_online,
+                  "rpm": [(value - 0x10000 if value & 0x8000 else value) / 10.0
+                          for value in regs[30:35]],
+                  "valid": motor_valid, "valid_bitmap": regs[35],
+                  "sequence": regs[36], "flags": regs[37],
+                  "age_ms": regs[38:43]},
     }
 
 
@@ -175,8 +188,8 @@ class ModbusTcpClient:
 # ============================================================
 FLAG1 = 1   # F407 -> PE4  (Watch 变量 g_cmd_flag1)
 FLAG2 = 1   # F407 -> PE5  (Watch 变量 g_cmd_flag2)
-FLAG3 = 0   # F407 -> PE6  (Watch 变量 g_cmd_flag3)
-FLAG4 = 0   # F407 -> PC2  (Watch 变量 g_cmd_flag4)
+FLAG3 = 1   # F407 -> PE6  (Watch 变量 g_cmd_flag3)
+FLAG4 = 1   # F407 -> PC2  (Watch 变量 g_cmd_flag4)
 # ============================================================
 
 # ============================================================
@@ -751,6 +764,12 @@ def _print_modbus_snapshot(data, gap_count):
         print(f"  D omega={d['omega1']}/{d['omega2']}/{d['omega3']}mrad/s dist={d['dist1']}/{d['dist2']}mm status=0x{d['range_status']:X}")
     if i["_valid"]:
         print(f"  I omega={i['omega1']}/{i['omega2']}mrad/s dist={i['dist1']}/{i['dist2']}/{i['dist3']}mm status=0x{i['range_status']:X}")
+    motor = data["motor"]
+    values = [f"M{index+1}={rpm:.1f}RPM" if motor["valid"][index]
+              else f"M{index+1}=无反馈" for index, rpm in enumerate(motor["rpm"])]
+    ages = '/'.join('未知' if age == 65535 else str(age) for age in motor['age_ms'])
+    print(f"  去鳞电机 {' '.join(values)} age={ages}ms "
+          f"seq={motor['sequence']} flags=0x{motor['flags']:02X} link={int(motor['_valid'])}")
 
 
 def _print_resync_warning(client):
@@ -763,7 +782,7 @@ def _print_resync_warning(client):
 
 def main():
     print("STM32F407 数字孪生 Modbus TCP 主机")
-    print(f"连接 {ESP8266_IP}:{ESP8266_PORT}, Unit ID={UNIT_ID}, 输入寄存器 0..29")
+    print(f"连接 {ESP8266_IP}:{ESP8266_PORT}, Unit ID={UNIT_ID}, 输入寄存器 0..42")
     print(f"线圈 0..3 -> PE4/PE5/PE6/PC2: {FLAG1}/{FLAG2}/{FLAG3}/{FLAG4}")
     client = ModbusTcpClient()
     last_sequence, sequence_gaps, last_coil_refresh = None, 0, 0.0

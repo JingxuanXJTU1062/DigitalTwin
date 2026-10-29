@@ -1,82 +1,74 @@
 #include "usart.h"
+#include "motor_telemetry.h"
 
-/**********************************************************
-***	Emm_V5.0步进闭环控制例程
-***	编写作者：ZHANGDATOU
-***	技术支持：张大头闭环伺服
-***	淘宝店铺：https://zhangdatou.taobao.com
-***	CSDN博客：http s://blog.csdn.net/zhangdatou666
-***	qq交流群：262438510
-**********************************************************/
+#define MOTOR_RX_SIZE 128U
+static volatile uint8_t s_rx[MOTOR_RX_SIZE];
+static volatile uint32_t s_rx_tick[MOTOR_RX_SIZE];
+static volatile uint16_t s_head, s_tail;
+static volatile uint8_t s_rx_error;
+volatile uint32_t g_motor_rx_error_count;
 
-__IO bool rxFrameFlag = false;
-__IO uint8_t rxCmd[FIFO_SIZE] = {0};
-__IO uint8_t rxCount = 0;
-
-/**
-	* @brief   USART1中断函数
-	* @param   无
-	* @retval  无
-	*/
 void USART1_IRQHandler(void)
 {
-	__IO uint16_t i = 0;
-
-/**********************************************************
-***	串口接收中断
-**********************************************************/
-	if(USART_GetITStatus(USART1, USART_IT_RXNE) != RESET)
-	{
-		// 未完成一帧数据接收，数据进入缓冲队列
-		fifo_enQueue((uint8_t)USART1->DR);
-
-		// 清除串口接收中断
-		USART_ClearITPendingBit(USART1, USART_IT_RXNE);
-	}
-
-/**********************************************************
-***	串口空闲中断
-**********************************************************/
-	else if(USART_GetITStatus(USART1, USART_IT_IDLE) != RESET)
-	{
-		// 先读SR再读DR，清除IDLE中断
-		USART1->SR; USART1->DR;
-
-		// 提取一帧数据命令
-		rxCount = fifo_queueLength(); for(i=0; i < rxCount; i++) { rxCmd[i] = fifo_deQueue(); }
-
-		// 一帧数据接收完成，置位帧标志位
-		rxFrameFlag = true;
-	}
+    uint32_t sr = USART1->SR;
+    uint8_t byte;
+    uint16_t next;
+    if (sr & (USART_SR_RXNE | USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE | USART_SR_IDLE)) {
+        byte = (uint8_t)USART1->DR;
+        if (sr & (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)) {
+            s_rx_error = 1U; ++g_motor_rx_error_count;
+            return;
+        }
+        if (!(sr & USART_SR_RXNE)) return;
+        next = (uint16_t)((s_head + 1U) % MOTOR_RX_SIZE);
+        if (next == s_tail) { s_rx_error = 1U; ++g_motor_rx_error_count; return; }
+        s_rx[s_head] = byte;
+        s_rx_tick[s_head] = MotorTelemetry_Millis();
+        s_head = next;
+    }
 }
 
-/**
-	* @brief   USART发送多个字节
-	* @param   无
-	* @retval  无
-	*/
-void usart_SendCmd(__IO uint8_t *cmd, uint8_t len)
+uint8_t usart_TakeRxError(void)
 {
-	__IO uint8_t i = 0;
-	
-	for(i=0; i < len; i++) { usart_SendByte(cmd[i]); }
+    uint8_t error;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    error = s_rx_error;
+    if (error) { s_tail = s_head; s_rx_error = 0U; }
+    __set_PRIMASK(primask);
+    return error;
 }
 
-/**
-	* @brief   USART发送一个字节
-	* @param   无
-	* @retval  无
-	*/
+uint8_t usart_ReadByte(uint8_t *byte, uint32_t *received_ms)
+{
+    uint16_t tail = s_tail;
+    if (tail == s_head) return 0U;
+    *byte = s_rx[tail]; *received_ms = s_rx_tick[tail];
+    s_tail = (uint16_t)((tail + 1U) % MOTOR_RX_SIZE);
+    return 1U;
+}
+
 void usart_SendByte(uint16_t data)
 {
-	__IO uint16_t t0 = 0;
-	
-	USART1->DR = (data & (uint16_t)0x01FF);
-
-	while(!(USART1->SR & USART_FLAG_TXE))
-	{
-		++t0; if(t0 > 8000)	{	return; }
-	}
+    uint32_t timeout = 100000U;
+    while (!(USART1->SR & USART_FLAG_TXE)) if (--timeout == 0U) return;
+    USART1->DR = data & 0xFFU;
 }
 
+void usart_SendCmd(__IO uint8_t *cmd, uint8_t len)
+{
+    uint8_t i;
+    for (i = 0U; i < len; ++i) usart_SendByte(cmd[i]);
+}
 
+uint8_t usart2_SendFrame(const uint8_t *frame, uint8_t len)
+{
+    uint8_t i;
+    uint32_t timeout;
+    for (i = 0U; i < len; ++i) {
+        timeout = 100000U;
+        while (!(USART2->SR & USART_FLAG_TXE)) if (--timeout == 0U) return 0U;
+        USART2->DR = frame[i];
+    }
+    return 1U;
+}

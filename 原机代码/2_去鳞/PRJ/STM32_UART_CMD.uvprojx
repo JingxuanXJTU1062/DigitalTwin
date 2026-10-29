@@ -420,6 +420,16 @@
               <FilePath>..\BSP\X_V5.c</FilePath>
             </File>
             <File>
+              <FileName>motor_poll.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\BSP\motor_poll.c</FilePath>
+            </File>
+            <File>
+              <FileName>motor_telemetry.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\BSP\motor_telemetry.c</FilePath>
+            </File>
+            <File>
               <FileName>X_V5.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\BSP\X_V5.h</FilePath>

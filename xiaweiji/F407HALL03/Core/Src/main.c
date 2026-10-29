@@ -28,6 +28,7 @@
 #include "hall.h"
 #include "vl6180x.h"
 #include "uart_tx.h"
+#include "motor_rx.h"
 #include "i2c.h"
 /* USER CODE END Includes */
 
@@ -212,6 +213,7 @@ int main(void)
   g_boot_stage = 4U;
 
   UART_Tx_Init(&huart1);
+  MotorRx_Init();
   Stage1_ResetSensors();
   HAL_GPIO_WritePin(VL6180X_SHDN_1_GPIO_Port, VL6180X_SHDN_1_Pin, GPIO_PIN_SET);
   HAL_Delay(20U);
@@ -237,14 +239,18 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    MotorRx_SendIfDue();
     /* 更新霍尔数据 (计算角速度) */
     Hall_Update();
 
     /* 获取霍尔角速度 */
     uint32_t omega1 = Hall_GetOmega(0);
     uint32_t omega2 = Hall_GetOmega(1);
+    /* Preserve the existing sensor cadence; drain motor RX between measurements. */
     (void)Stage1_MeasureOnce(&g_vl6180x_1, &g_distance_mm, &g_range_status);
+    MotorRx_SendIfDue();
     (void)Stage1_MeasureOnce(&g_vl6180x_2, &g_distance_mm_2, &g_range_status_2);
+    MotorRx_SendIfDue();
     VL6180X_StatusTypeDef measure_status_3 =
         Stage1_MeasureOnce(&g_vl6180x_3, &g_distance_mm_3, &g_range_status_3);
     g_measure_status_3 = (uint8_t)measure_status_3;
@@ -263,6 +269,7 @@ int main(void)
         Stage1_RecoverSensor3();
       }
     }
+    MotorRx_SendIfDue();
     {
       uint16_t rs = (uint16_t)(g_range_status & 0x0FU) |
                     (uint16_t)((uint16_t)(g_range_status_2 & 0x0FU) << 4U) |
@@ -271,7 +278,11 @@ int main(void)
                          (uint16_t)g_distance_mm_2, (uint16_t)g_distance_mm_3, rs);
     }
 
-    HAL_Delay(50);
+    /* Service reception during the existing 50 ms spacing. */
+    for (uint32_t wait_start = HAL_GetTick(); (uint32_t)(HAL_GetTick() - wait_start) < 50U;) {
+      MotorRx_SendIfDue();
+      HAL_Delay(1U);
+    }
   /* USER CODE END 3 */
   }
 }

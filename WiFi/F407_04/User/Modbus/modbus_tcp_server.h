@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define MODBUS_TCP_UNIT_ID               1U
-#define MODBUS_INPUT_REGISTER_COUNT      30U
+#define MODBUS_INPUT_REGISTER_COUNT      43U
 #define MODBUS_COIL_COUNT                 4U
 #define MODBUS_TCP_MAX_ADU_SIZE         260U
 

@@ -30,6 +30,12 @@ volatile JinliaoData_TypeDef g_jinliao_data = {0};
 volatile ChuliaoData_TypeDef g_chuliao_data = {0};
 volatile Jinliao02Data_TypeDef g_jinliao02_data = {0};
 volatile Hall01I2CData_TypeDef g_hall01_i2c_data = {0};
+MotorCache g_motor_cache = {0};
+/* Only USART2 carries motor frames. Preserve IRQ arrival times across AT waits. */
+static volatile uint32_t s_usart2_rx_tick[UART_RX_RING_SIZE];
+static uint32_t s_usart2_last_byte_tick;
+static volatile uint8_t s_usart2_overflow;
+volatile uint32_t g_motor_stream_errors;
 
 volatile uint8_t  g_rx_last_frame_jinliao[10] = {0};
 volatile uint8_t  g_rx_last_frame_chuliao[12] = {0};
@@ -73,7 +79,11 @@ static void RxRing_Push(uint8_t idx, uint8_t byte)
     uint16_t next = (g_rx_ring[idx].head + 1U) % UART_RX_RING_SIZE;
     if (next != g_rx_ring[idx].tail) {
         g_rx_ring[idx].data[g_rx_ring[idx].head] = byte;
+        if (idx == UART_IDX_USART2) s_usart2_rx_tick[g_rx_ring[idx].head] = HAL_GetTick();
         g_rx_ring[idx].head = next;
+    } else if (idx == UART_IDX_USART2) {
+        s_usart2_overflow = 1U;
+        ++g_motor_stream_errors;
     }
 }
 
@@ -399,13 +409,58 @@ static void Protocol_ProcessByte(uint8_t uart_idx, uint8_t byte)
 }
 
 /* ================== Drain ring buffer (call from main loop) ================== */
+static void Protocol_ProcessHall03Byte(uint8_t byte, uint32_t tick)
+{
+    uint8_t *frame = s_frame_buf[UART_IDX_USART2];
+    uint8_t *used = &s_frame_len[UART_IDX_USART2];
+    uint8_t expected, ok;
+    if (*used && (uint32_t)(tick - s_usart2_last_byte_tick) > 20U) *used = 0U;
+    s_usart2_last_byte_tick = tick;
+    frame[(*used)++] = byte;
+    while (*used && (frame[0] != FRAME_HEADER1 ||
+           (*used >= 2U && frame[1] != FRAME_HEADER2) ||
+           (*used >= 3U && frame[2] != MODULE_ID_HALL01_I2C && frame[2] != MOTOR_MODULE_ID) ||
+           (*used >= 4U && frame[3] != (frame[2] == MOTOR_MODULE_ID ? MOTOR_PAYLOAD_SIZE : 12U)))) {
+        --*used; memmove(frame, frame + 1, *used);
+    }
+    if (*used < 4U) return;
+    expected = frame[2] == MOTOR_MODULE_ID ? MOTOR_FRAME_SIZE : FRAME_HALL01_I2C_LEN;
+    if (*used < expected) return;
+    if (frame[2] == MOTOR_MODULE_ID) {
+        MotorSnapshot sample;
+        ok = MotorFrame_Parse(frame, &sample);
+        if (ok) MotorCache_Store(&g_motor_cache, &sample, tick);
+    } else {
+        ok = Protocol_ParseHall01I2CFrame(frame);
+        if (ok) g_hall01_i2c_data.timestamp = tick;
+    }
+    if (ok) *used = 0U;
+    else {
+        ++g_motor_stream_errors;
+        --*used; memmove(frame, frame + 1, *used);
+    }
+}
+
 void Protocol_ProcessBuffer(uint8_t uart_idx)
 {
     if (uart_idx >= UART_COUNT) return;
+    if (uart_idx == UART_IDX_USART2) {
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        if (s_usart2_overflow) {
+            g_rx_ring[uart_idx].tail = g_rx_ring[uart_idx].head;
+            s_frame_len[uart_idx] = 0U;
+            s_usart2_overflow = 0U;
+        }
+        __set_PRIMASK(primask);
+    }
 
     /* 消费掉整个 ring buffer (不只 1 字节, 否则 ISR 比 main 快时积压) */
     while (RxRing_Available(uart_idx) > 0) {
-        Protocol_ProcessByte(uart_idx, RxRing_Pop(uart_idx));
+        if (uart_idx == UART_IDX_USART2) {
+            uint32_t tick = s_usart2_rx_tick[g_rx_ring[uart_idx].tail];
+            Protocol_ProcessHall03Byte(RxRing_Pop(uart_idx), tick);
+        } else Protocol_ProcessByte(uart_idx, RxRing_Pop(uart_idx));
     }
 }
 
@@ -628,9 +683,11 @@ void Protocol_BuildModbusInputRegisters(uint16_t *registers, uint16_t count,
 {
     uint16_t valid = 0U;
     uint16_t i;
+    MotorSnapshot motor;
+    uint32_t now = HAL_GetTick();
     if (registers == 0 || count < 30U) return;
     for (i = 0U; i < count; ++i) registers[i] = 0U;
-    registers[0] = 0x0100U;
+    registers[0] = 0x0101U;
     registers[1] = sequence;
     if (g_jinliao_data.valid) valid |= 0x01U;
     if (g_chuliao_data.valid) valid |= 0x02U;
@@ -668,5 +725,20 @@ void Protocol_BuildModbusInputRegisters(uint16_t *registers, uint16_t count,
         registers[27] = g_hall01_i2c_data.dist2_mm;
         registers[28] = g_hall01_i2c_data.dist3_mm;
         registers[29] = g_hall01_i2c_data.range_status;
+    }
+    if (count >= 43U) {
+        uint8_t online = g_motor_cache.seen &&
+            (uint32_t)(now - g_motor_cache.received_ms) <= MOTOR_TIMEOUT_MS &&
+            !(g_motor_cache.sample.flags & 0x80U);
+        MotorCache_Get(&g_motor_cache, now, &motor);
+        if (online) registers[2] |= 0x20U;
+        else motor.valid = 0U;
+        for (i = 0U; i < MOTOR_COUNT; ++i) {
+            registers[30U + i] = (uint16_t)motor.rpm[i];
+            registers[38U + i] = motor.age_ms[i];
+        }
+        registers[35] = motor.valid;
+        registers[36] = motor.sequence;
+        registers[37] = motor.flags;
     }
 }

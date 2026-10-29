@@ -213,5 +213,11 @@ void TIM2_IRQHandler(void)
 }
 
 /* USER CODE BEGIN 1 */
+#include "motor_rx.h"
+
+void USART1_IRQHandler(void)
+{
+  MotorRx_IRQHandler();
+}
 
 /* USER CODE END 1 */
