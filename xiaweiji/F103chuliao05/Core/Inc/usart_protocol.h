@@ -22,9 +22,11 @@ extern "C" {
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "sensor.h"
+#include "blade_frame.h"
 
 /* Private defines ------------------------------------------------------------*/
 /* USER CODE BEGIN Private defines */
+#define PROTOCOL_TX_BATCH_CAPACITY (28U + BLADE_FRAME_SIZE)
 
 /* USER CODE END Private defines */
 
@@ -68,7 +70,7 @@ extern volatile uint32_t g_tx_frame_count;  /* 发送帧计数 */
 extern volatile uint8_t g_tx_frame[12];       /* 当前发送帧 */
 extern volatile uint8_t g_tx_last_frame[12];   /* 最后发送的帧副本 */
 extern volatile uint8_t g_tx_send_flag;        /* 发送标志 */
-extern volatile uint8_t g_tx_batch[28];
+extern volatile uint8_t g_tx_batch[PROTOCOL_TX_BATCH_CAPACITY];
 extern volatile uint8_t g_tx_batch_len;
 
 /* Exported functions prototypes ---------------------------------------------*/

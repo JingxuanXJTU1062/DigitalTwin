@@ -1,4 +1,5 @@
 #include "usart.h"
+#include "blade_telemetry.h"
 #include <stdio.h>
 
 __IO bool rxFrameFlag = false;
@@ -12,20 +13,7 @@ __IO uint8_t rxCount = 0;
 	*/
 void USART1_IRQHandler(void)
 {
-    /* USART1 保留中断，但不参与主接收逻辑
-       因为你已经明确 USART1 仅负责发送 */
-    if(USART_GetITStatus(USART1, USART_IT_RXNE) != RESET)
-    {
-        volatile uint8_t temp = (uint8_t)USART1->DR;
-        (void)temp;
-        USART_ClearITPendingBit(USART1, USART_IT_RXNE);
-    }
-
-    if(USART_GetITStatus(USART1, USART_IT_IDLE) != RESET)
-    {
-        USART1->SR;
-        USART1->DR;
-    }
+    BladeTelemetry_DriveUartIRQ();
 }
 
 /**

@@ -430,6 +430,16 @@
               <FilePath>..\BSP\usart.c</FilePath>
             </File>
             <File>
+              <FileName>blade_poll.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\BSP\blade_poll.c</FilePath>
+            </File>
+            <File>
+              <FileName>blade_telemetry.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\BSP\blade_telemetry.c</FilePath>
+            </File>
+            <File>
               <FileName>usart.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\BSP\usart.h</FilePath>

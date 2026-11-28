@@ -16,6 +16,7 @@
 #include "usart_protocol.h"
 #include "sensor.h"
 #include "hall_bridge.h"
+#include "blade_rx.h"
 #include "string.h"
 
 /* USER CODE BEGIN Includes */
@@ -39,8 +40,9 @@ volatile uint8_t g_tx_frame[12];
 /* 最后一次发送的帧数据副本 (方便调试watch) */
 volatile uint8_t g_tx_last_frame[12];
 volatile uint8_t g_tx_send_flag;  /* 发送标志，上位后可观察 */
-volatile uint8_t g_tx_batch[28];
+volatile uint8_t g_tx_batch[PROTOCOL_TX_BATCH_CAPACITY];
 volatile uint8_t g_tx_batch_len;
+static uint32_t s_last_blade_forward;
 
 /* USER CODE END PV */
 
@@ -63,8 +65,9 @@ void Protocol_Init(void)
     g_tx_send_flag = 0;
     memset((uint8_t*)g_tx_frame, 0, 12);
     memset((uint8_t*)g_tx_last_frame, 0, 12);
-    memset((uint8_t*)g_tx_batch, 0, 28);
+    memset((uint8_t*)g_tx_batch, 0, sizeof(g_tx_batch));
     g_tx_batch_len = 0U;
+    s_last_blade_forward = HAL_GetTick() - BLADE_REPORT_INTERVAL_MS;
 }
 
 /**
@@ -73,6 +76,9 @@ void Protocol_Init(void)
 void Protocol_SendFrame(void)
 {
     uint8_t hall_frame[HALL_BRIDGE_FRAME_SIZE];
+    uint8_t blade_frame[BLADE_FRAME_SIZE];
+    uint8_t blade_appended = 0U;
+    uint32_t now;
     uint8_t i;
     HAL_StatusTypeDef status;
 
@@ -100,9 +106,18 @@ void Protocol_SendFrame(void)
         g_tx_batch_len = 28U;
     }
 
+    now = HAL_GetTick();
+    if (now - s_last_blade_forward >= BLADE_REPORT_INTERVAL_MS && BladeRx_CopyFrame(blade_frame)) {
+        for (i = 0U; i < BLADE_FRAME_SIZE; ++i) {
+            g_tx_batch[g_tx_batch_len + i] = blade_frame[i];
+        }
+        g_tx_batch_len += BLADE_FRAME_SIZE;
+        blade_appended = 1U;
+    }
     status = HAL_UART_Transmit_IT(&huart1, (uint8_t *)g_tx_batch, g_tx_batch_len);
     if (status == HAL_OK) {
         g_tx_ready = 0U;
+        if (blade_appended) s_last_blade_forward = now;
     }
 }
 

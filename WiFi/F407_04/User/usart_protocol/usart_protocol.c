@@ -17,6 +17,7 @@
   ******************************************************************************
   */
 #include "usart_protocol.h"
+#include "blade_frame.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -31,10 +32,15 @@ volatile ChuliaoData_TypeDef g_chuliao_data = {0};
 volatile Jinliao02Data_TypeDef g_jinliao02_data = {0};
 volatile Hall01I2CData_TypeDef g_hall01_i2c_data = {0};
 MotorCache g_motor_cache = {0};
-/* Only USART2 carries motor frames. Preserve IRQ arrival times across AT waits. */
+static BladeCache s_blade_cache;
+/* Preserve motor frame arrival times across ESP8266 AT waits. */
 static volatile uint32_t s_usart2_rx_tick[UART_RX_RING_SIZE];
 static uint32_t s_usart2_last_byte_tick;
 static volatile uint8_t s_usart2_overflow;
+static volatile uint32_t s_uart5_rx_tick[UART_RX_RING_SIZE];
+static volatile uint8_t s_uart5_overflow;
+static uint32_t s_uart5_frame_tick[FRAME_HALL_VL6180X_LEN];
+static uint32_t s_uart5_last_byte_tick;
 volatile uint32_t g_motor_stream_errors;
 
 volatile uint8_t  g_rx_last_frame_jinliao[10] = {0};
@@ -67,7 +73,7 @@ static volatile uint8_t s_rx_byte[UART_COUNT];
 static volatile uint8_t s_rx_flag[UART_COUNT];
 
 /* ================== 状态机 ================== */
-/* UART 帧最长 17B；USART2 接收 F407HALL03 的 0x04 帧。 */
+/* USART2 合并接收 0x04 和 0x06，UART5 合并接收 0x05、0x03 和 0x07。 */
 static uint8_t s_frame_buf[UART_COUNT][32] = {0};
 static uint8_t s_frame_len[UART_COUNT]     = {0};
 static uint8_t s_parse_state[UART_COUNT]   = {0};
@@ -80,10 +86,13 @@ static void RxRing_Push(uint8_t idx, uint8_t byte)
     if (next != g_rx_ring[idx].tail) {
         g_rx_ring[idx].data[g_rx_ring[idx].head] = byte;
         if (idx == UART_IDX_USART2) s_usart2_rx_tick[g_rx_ring[idx].head] = HAL_GetTick();
+        if (idx == UART_IDX_UART5_HALL) s_uart5_rx_tick[g_rx_ring[idx].head] = HAL_GetTick();
         g_rx_ring[idx].head = next;
     } else if (idx == UART_IDX_USART2) {
         s_usart2_overflow = 1U;
         ++g_motor_stream_errors;
+    } else if (idx == UART_IDX_UART5_HALL) {
+        s_uart5_overflow = 1U;
     }
 }
 
@@ -441,6 +450,62 @@ static void Protocol_ProcessHall03Byte(uint8_t byte, uint32_t tick)
     }
 }
 
+static uint8_t Uart5FrameSize(uint8_t module_id)
+{
+    switch (module_id) {
+        case MODULE_ID_CHULIAO: return FRAME_CHULIAO_LEN;
+        case MODULE_ID_HALL_VL6180X: return FRAME_HALL_VL6180X_LEN;
+        case BLADE_MODULE_ID: return BLADE_FRAME_SIZE;
+        default: return 0U;
+    }
+}
+
+static uint8_t Protocol_ParseUart5Frame(uint8_t *frame, uint32_t tick)
+{
+    BladeSnapshot sample;
+    uint8_t i, checksum = 0U;
+    g_debug_module_id = frame[2];
+    if (frame[2] == MODULE_ID_HALL_VL6180X) return Protocol_ParseHallVL6180XFrame(frame);
+    if (frame[2] == BLADE_MODULE_ID) {
+        if (!BladeFrame_Parse(frame, &sample)) return 0U;
+        BladeCache_Store(&s_blade_cache, &sample, tick);
+        return 1U;
+    }
+    for (i = 2U; i < FRAME_CHULIAO_LEN - 1U; ++i) checksum ^= frame[i];
+    if (checksum != frame[FRAME_CHULIAO_LEN - 1U]) return 0U;
+    ParseChuliaoFrame(UART_IDX_UART5_HALL, frame);
+    return 1U;
+}
+
+static void Protocol_ProcessUart5Byte(uint8_t byte, uint32_t tick)
+{
+    uint8_t *frame = s_frame_buf[UART_IDX_UART5_HALL];
+    uint8_t *used = &s_frame_len[UART_IDX_UART5_HALL];
+    if (*used && (uint32_t)(tick - s_uart5_last_byte_tick) > 20U) *used = 0U;
+    s_uart5_last_byte_tick = tick;
+    s_uart5_frame_tick[*used] = tick;
+    frame[(*used)++] = byte;
+    g_debug_frame_len = *used;
+
+    while (*used) {
+        uint8_t discard = 1U;
+        if (frame[0] == FRAME_HEADER1 && (*used < 2U || frame[1] == FRAME_HEADER2)) {
+            uint8_t size;
+            if (*used < 3U) return;
+            size = Uart5FrameSize(frame[2]);
+            if (size && (*used < 4U || frame[3] == size - 5U)) {
+                if (*used < size) return;
+                if (Protocol_ParseUart5Frame(frame, s_uart5_frame_tick[size - 1U])) discard = size;
+            }
+        }
+        /* Search the buffered suffix after a partial or corrupt frame. */
+        *used -= discard;
+        memmove(frame, frame + discard, *used);
+        memmove(s_uart5_frame_tick, s_uart5_frame_tick + discard,
+                (size_t)*used * sizeof(s_uart5_frame_tick[0]));
+    }
+}
+
 void Protocol_ProcessBuffer(uint8_t uart_idx)
 {
     if (uart_idx >= UART_COUNT) return;
@@ -454,12 +519,25 @@ void Protocol_ProcessBuffer(uint8_t uart_idx)
         }
         __set_PRIMASK(primask);
     }
+    if (uart_idx == UART_IDX_UART5_HALL) {
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        if (s_uart5_overflow) {
+            g_rx_ring[uart_idx].tail = g_rx_ring[uart_idx].head;
+            s_frame_len[uart_idx] = 0U;
+            s_uart5_overflow = 0U;
+        }
+        __set_PRIMASK(primask);
+    }
 
     /* 消费掉整个 ring buffer (不只 1 字节, 否则 ISR 比 main 快时积压) */
     while (RxRing_Available(uart_idx) > 0) {
         if (uart_idx == UART_IDX_USART2) {
             uint32_t tick = s_usart2_rx_tick[g_rx_ring[uart_idx].tail];
             Protocol_ProcessHall03Byte(RxRing_Pop(uart_idx), tick);
+        } else if (uart_idx == UART_IDX_UART5_HALL) {
+            uint32_t tick = s_uart5_rx_tick[g_rx_ring[uart_idx].tail];
+            Protocol_ProcessUart5Byte(RxRing_Pop(uart_idx), tick);
         } else Protocol_ProcessByte(uart_idx, RxRing_Pop(uart_idx));
     }
 }
@@ -740,5 +818,13 @@ void Protocol_BuildModbusInputRegisters(uint16_t *registers, uint16_t count,
         registers[35] = motor.valid;
         registers[36] = motor.sequence;
         registers[37] = motor.flags;
+    }
+    if (count >= 47U) {
+        BladeSnapshot blade;
+        (void)BladeCache_Snapshot(&s_blade_cache, now, &blade);
+        registers[43] = (uint16_t)blade.rpm;
+        registers[44] = blade.age_ms;
+        registers[45] = blade.sequence;
+        registers[46] = blade.status;
     }
 }

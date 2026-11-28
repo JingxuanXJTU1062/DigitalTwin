@@ -415,6 +415,11 @@
               <FilePath>..\Core\Src\hall_bridge.c</FilePath>
             </File>
             <File>
+              <FileName>blade_rx.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Core\Src\blade_rx.c</FilePath>
+            </File>
+            <File>
               <FileName>main.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\Core\Inc\main.h</FilePath>

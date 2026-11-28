@@ -22,12 +22,22 @@ CMD_INTERVAL_S      = 0.5        # $CMD 控制帧发送间隔 (s)
 
 UNIT_ID = 1
 INPUT_REGISTER_COUNT = 43
+BLADE_INPUT_REGISTER_COUNT = 47
+BLADE_TIMEOUT_MS = 500
+BLADE_VALID = 0x01
+BLADE_LINK_TIMEOUT = 0x80
 PROTOCOL_VERSION = 0x0101
 POLL_INTERVAL_S = 0.2            # 5 Hz，给 ESP8266 AT 发送握手留出余量
 
 
 class ModbusProtocolError(RuntimeError):
     """收到不符合 Modbus TCP 规范的响应。"""
+
+
+class ModbusExceptionResponse(ModbusProtocolError):
+    def __init__(self, code):
+        super().__init__(f"Modbus exception {code}")
+        self.code = code
 
 
 def build_mbap_request(transaction_id: int, function: int,
@@ -37,10 +47,14 @@ def build_mbap_request(transaction_id: int, function: int,
                        1 + len(pdu), unit_id & 0xFF) + pdu
 
 
+def _decode_rpm(value):
+    return (value - 0x10000 if value & 0x8000 else value) / 10.0
+
+
 def decode_signal_registers(regs):
-    if len(regs) != INPUT_REGISTER_COUNT:
+    if len(regs) not in (INPUT_REGISTER_COUNT, BLADE_INPUT_REGISTER_COUNT):
         raise ModbusProtocolError(
-            f"expected {INPUT_REGISTER_COUNT} registers, got {len(regs)}")
+            f"expected {INPUT_REGISTER_COUNT} or {BLADE_INPUT_REGISTER_COUNT} registers, got {len(regs)}")
     if regs[0] != PROTOCOL_VERSION:
         raise ModbusProtocolError(
             f"unsupported protocol 0x{regs[0]:04X}; expected 0x{PROTOCOL_VERSION:04X}")
@@ -48,7 +62,7 @@ def decode_signal_registers(regs):
     motor_online = bool(valid & 0x20)
     motor_valid = [motor_online and bool(regs[35] & (1 << i)) and regs[38+i] <= 500
                    for i in range(5)]
-    return {
+    data = {
         "protocol_version": regs[0], "sequence": regs[1],
         "status_bitmap": regs[3],
         "jinliao": {"_valid": bool(valid & 0x01), "omega1": regs[10] / 1000.0,
@@ -64,12 +78,19 @@ def decode_signal_registers(regs):
                      "omega2": regs[25], "dist1": regs[26], "dist2": regs[27],
                      "dist3": regs[28], "range_status": regs[29]},
         "motor": {"_valid": motor_online,
-                  "rpm": [(value - 0x10000 if value & 0x8000 else value) / 10.0
-                          for value in regs[30:35]],
+                  "rpm": [_decode_rpm(value) for value in regs[30:35]],
                   "valid": motor_valid, "valid_bitmap": regs[35],
                   "sequence": regs[36], "flags": regs[37],
                   "age_ms": regs[38:43]},
     }
+    if len(regs) == BLADE_INPUT_REGISTER_COUNT:
+        rpm, age, sequence, status = regs[43:47]
+        data["blade"] = {
+            "rpm": _decode_rpm(rpm), "age_ms": age, "sequence": sequence, "status": status,
+            "valid": bool(status & BLADE_VALID) and not (status & BLADE_LINK_TIMEOUT)
+                     and age <= BLADE_TIMEOUT_MS,
+        }
+    return data
 
 
 class ModbusTcpClient:
@@ -80,6 +101,7 @@ class ModbusTcpClient:
         self.transaction_id = 0
         self.last_discarded_prefix = b""
         self.discarded_noise_bytes = 0
+        self._signal_register_count = BLADE_INPUT_REGISTER_COUNT
 
     def connect(self):
         self.close()
@@ -93,6 +115,7 @@ class ModbusTcpClient:
             except OSError:
                 pass
         self.sock = None
+        self._signal_register_count = BLADE_INPUT_REGISTER_COUNT
 
     def _recv_exact(self, size):
         chunks, remaining = [], size
@@ -150,8 +173,9 @@ class ModbusTcpClient:
         if not pdu:
             raise ModbusProtocolError("empty response PDU")
         if pdu[0] == (function | 0x80):
-            code = pdu[1] if len(pdu) > 1 else -1
-            raise ModbusProtocolError(f"Modbus exception {code}")
+            if len(pdu) != 2:
+                raise ModbusProtocolError("invalid Modbus exception response")
+            raise ModbusExceptionResponse(pdu[1])
         if pdu[0] != function:
             raise ModbusProtocolError(f"function mismatch {pdu[0]:02X} != {function:02X}")
         return pdu
@@ -161,6 +185,16 @@ class ModbusTcpClient:
         if len(pdu) < 2 or pdu[1] != quantity * 2 or len(pdu) != 2 + pdu[1]:
             raise ModbusProtocolError("invalid input-register byte count")
         return list(struct.unpack(">" + "H" * quantity, pdu[2:]))
+
+    def read_signal_registers(self):
+        try:
+            return self.read_input_registers(quantity=self._signal_register_count)
+        except ModbusExceptionResponse as exc:
+            if self._signal_register_count != BLADE_INPUT_REGISTER_COUNT or exc.code != 0x02:
+                raise
+        registers = self.read_input_registers(quantity=INPUT_REGISTER_COUNT)
+        self._signal_register_count = INPUT_REGISTER_COUNT
+        return registers
 
     def write_multiple_coils(self, values, address=0):
         values = [1 if v else 0 for v in values]
@@ -770,6 +804,14 @@ def _print_modbus_snapshot(data, gap_count):
     ages = '/'.join('未知' if age == 65535 else str(age) for age in motor['age_ms'])
     print(f"  去鳞电机 {' '.join(values)} age={ages}ms "
           f"seq={motor['sequence']} flags=0x{motor['flags']:02X} link={int(motor['_valid'])}")
+    blade = data.get("blade")
+    if blade is None:
+        print("  刀片电机实测=不可用")
+    else:
+        value = f"{blade['rpm']:.1f}RPM" if blade["valid"] else "无反馈"
+        age = "未知" if blade["age_ms"] == 0xFFFF else f"{blade['age_ms']}ms"
+        print(f"  刀片电机实测={value} age={age} "
+              f"seq={blade['sequence']} status=0x{blade['status']:02X}")
 
 
 def _print_resync_warning(client):
@@ -782,7 +824,7 @@ def _print_resync_warning(client):
 
 def main():
     print("STM32F407 数字孪生 Modbus TCP 主机")
-    print(f"连接 {ESP8266_IP}:{ESP8266_PORT}, Unit ID={UNIT_ID}, 输入寄存器 0..42")
+    print(f"连接 {ESP8266_IP}:{ESP8266_PORT}, Unit ID={UNIT_ID}, 输入寄存器 0..46")
     print(f"线圈 0..3 -> PE4/PE5/PE6/PC2: {FLAG1}/{FLAG2}/{FLAG3}/{FLAG4}")
     client = ModbusTcpClient()
     last_sequence, sequence_gaps, last_coil_refresh = None, 0, 0.0
@@ -794,7 +836,7 @@ def main():
                 print(f"[{datetime.now().strftime('%H:%M:%S')}] Modbus TCP 已连接")
                 last_sequence, last_coil_refresh = None, 0.0
             start = time.monotonic()
-            data = decode_signal_registers(client.read_input_registers())
+            data = decode_signal_registers(client.read_signal_registers())
             _print_resync_warning(client)
             sequence = data["sequence"]
             if last_sequence is not None:

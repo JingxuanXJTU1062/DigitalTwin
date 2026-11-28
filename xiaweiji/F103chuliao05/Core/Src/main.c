@@ -24,6 +24,7 @@
 #include "sensor.h"
 #include "usart_protocol.h"
 #include "hall_bridge.h"
+#include "blade_rx.h"
 #include "timing.h"
 /* USER CODE END Includes */
 
@@ -48,6 +49,7 @@ ADC_HandleTypeDef hadc1;
 TIM_HandleTypeDef htim3;
 
 UART_HandleTypeDef huart1;
+UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
 
@@ -57,6 +59,7 @@ UART_HandleTypeDef huart1;
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART1_UART_Init(void);
+static void MX_USART2_UART_Init(void);
 static void MX_ADC1_Init(void);
 static void MX_TIM3_Init(void);
 /* USER CODE BEGIN PFP */
@@ -100,6 +103,7 @@ int main(void)
   MX_USART1_UART_Init();
   MX_ADC1_Init();
   MX_TIM3_Init();
+  MX_USART2_UART_Init();
   /* USER CODE BEGIN 2 */
   Sensor_Init();
 
@@ -109,6 +113,9 @@ int main(void)
   Protocol_Init();
   HallBridge_Init(&huart1);
   Timing_Init();
+  if (HAL_UART_GetState(&huart2) == HAL_UART_STATE_READY) {
+    BladeRx_Init();
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -320,6 +327,19 @@ static void MX_USART1_UART_Init(void)
 
   /* USER CODE END USART1_Init 2 */
 
+}
+
+static void MX_USART2_UART_Init(void)
+{
+  huart2.Instance = USART2;
+  huart2.Init.BaudRate = 115200U;
+  huart2.Init.WordLength = UART_WORDLENGTH_8B;
+  huart2.Init.StopBits = UART_STOPBITS_1;
+  huart2.Init.Parity = UART_PARITY_NONE;
+  huart2.Init.Mode = UART_MODE_RX;
+  huart2.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart2.Init.OverSampling = UART_OVERSAMPLING_16;
+  (void)HAL_UART_Init(&huart2);
 }
 
 /**

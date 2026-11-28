@@ -12,7 +12,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 ORIGINAL = ROOT / '原机代码/2_去鳞'
+BLADE_ORIGINAL = ROOT / '原机代码/4_开膛去内脏'
 HALL = ROOT / 'xiaweiji/F407HALL03'
+CHULIAO = ROOT / 'xiaweiji/F103chuliao05'
 GATEWAY = ROOT / 'WiFi/F407_04'
 
 
@@ -32,6 +34,16 @@ def main():
         ('motor_rx', HALL, ['tests/host', 'Core/Inc'], ['tests/test_motor_rx.c', 'Core/Src/motor_rx.c']),
         ('motor_gateway', GATEWAY, ['tests/host', 'User/usart_protocol', 'User/Modbus'],
          ['tests/test_motor_gateway.c', 'User/usart_protocol/usart_protocol.c', 'User/Modbus/modbus_tcp_server.c']),
+        ('blade_gateway', GATEWAY, ['tests/host', 'User/usart_protocol', 'User/Modbus'],
+         ['tests/test_blade_gateway.c', 'User/usart_protocol/usart_protocol.c', 'User/Modbus/modbus_tcp_server.c']),
+        ('blade_poll', BLADE_ORIGINAL, ['BSP'], ['tests/test_blade_poll.c', 'BSP/blade_poll.c']),
+        ('blade_batch', CHULIAO, ['Core/Inc', str(GATEWAY / 'tests/host')],
+         ['tests/test_blade_batch.c', 'Core/Src/usart_protocol.c', 'Core/Src/hall_bridge.c',
+          'Core/Src/blade_rx.c']),
+        ('blade_pipeline', GATEWAY,
+         ['tests/host', 'User/usart_protocol', str(BLADE_ORIGINAL / 'BSP'), str(CHULIAO / 'Core/Inc')],
+         ['tests/test_blade_pipeline.c', str(BLADE_ORIGINAL / 'BSP/blade_poll.c'),
+          str(CHULIAO / 'Core/Src/blade_rx.c'), 'User/usart_protocol/usart_protocol.c']),
         ('motor_pipeline', GATEWAY,
          ['tests/host', str(HALL / 'tests/host'), str(HALL / 'Core/Inc'),
           str(ORIGINAL / 'BSP'), 'User/usart_protocol', 'User/Modbus'],
@@ -73,7 +85,11 @@ def main():
                  GATEWAY / 'User/usart_protocol/motor_frame.h']
     if len({p.read_bytes() for p in contracts}) != 1:
         failed.append('wire_contract_copies')
-    print('Result: ' + (f'FAIL {failed}' if failed else f'{len(suites)} C suites + 5 Python tests PASS'))
+    blade_contracts = [BLADE_ORIGINAL / 'BSP/blade_frame.h', CHULIAO / 'Core/Inc/blade_frame.h',
+                       GATEWAY / 'User/usart_protocol/blade_frame.h']
+    if len({p.read_bytes() for p in blade_contracts}) != 1:
+        failed.append('blade_wire_contract_copies')
+    print('Result: ' + (f'FAIL {failed}' if failed else f'{len(suites)} C suites and Python tests PASS'))
     return bool(failed)
 
 

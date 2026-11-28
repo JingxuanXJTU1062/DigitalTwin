@@ -7,6 +7,7 @@
 #include "PWM.h"
 #include <string.h>
 #include "ttp223.h"
+#include "blade_telemetry.h"
 
 static void Gutting_Stop(void)
 {
@@ -87,6 +88,7 @@ int main(void)
     delay_ms(100);
     X_V5_En_Control(2, 1, 0);
     delay_ms(100);
+    BladeTelemetry_Init();
 
     while (1) {
         uint8_t control_state = TTP223_ReadState() ? 1U : 0U;
@@ -105,6 +107,8 @@ int main(void)
         }
 
         Process_Discharge_Command();
+        BladeTelemetry_OpenIdleWindow();
         delay_ms(100);
+        BladeTelemetry_CloseIdleWindow();
     }
 }
