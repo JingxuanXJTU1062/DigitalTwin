@@ -15,6 +15,11 @@
 	*/
 void delay_ms(int32_t i32Cnt)
 {
+    delay_ms_with_service(i32Cnt, 0);
+}
+
+void delay_ms_with_service(int32_t i32Cnt, void (*service)(void))
+{
 	__IO int32_t i32end = 0;
 
 	SysTick->LOAD = 0xFFFFFF;
@@ -25,6 +30,7 @@ void delay_ms(int32_t i32Cnt)
 	{
 		SysTick->VAL = 0;
 		i32end = 0x1000000 - (SystemCoreClock / 1000);
+		if (service) service();  /* Service once, inside this millisecond. */
 		while(SysTick->VAL > i32end);
 		--i32Cnt;
 	}

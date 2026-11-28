@@ -1,19 +1,29 @@
 #include "blade_telemetry.h"
 #include "blade_poll.h"
 #include "board.h"
+#include "X_V5.h"
+#include "motor_uart_rx.h"
 
 #define BLADE_UART_ERRORS (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)
+/* 115200 8N1 delivers about 12 bytes/ms. Drain up to two ticks per idle service. */
+#define BLADE_RX_SERVICE_LIMIT 24U
 
-/* USART1 owns reply parsing. TIM4 and the main loop access the poll with IRQs masked. */
 static BladePoll s_poll;
 static volatile uint32_t s_millis;
 static volatile uint32_t s_last_driver_rx;
+/* As on the five-motor board, USART1 timestamps bytes; foreground consumes them. */
+static MotorUartRx s_rx;
 static uint32_t s_last_report;
 static uint16_t s_sequence;
-static uint8_t s_query_index;
 static uint8_t s_report_index;
 static uint8_t s_report[BLADE_FRAME_SIZE];
-static const uint8_t s_query[] = {BLADE_DRIVE_ADDRESS, BLADE_SPEED_COMMAND, BLADE_DRIVE_TAIL};
+
+volatile uint32_t g_blade_query_count;
+volatile uint32_t g_blade_rx_byte_count;
+volatile uint32_t g_blade_rx_error_count;
+volatile uint32_t g_blade_reply_count;
+volatile int16_t g_blade_rpm_x10;
+volatile uint8_t g_blade_valid;
 
 void BladeTelemetry_Init(void)
 {
@@ -69,7 +79,6 @@ void BladeTelemetry_CloseIdleWindow(void)
 {
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
-    USART1->CR1 &= (uint16_t)~USART_CR1_TXEIE;
     BladePoll_Close(&s_poll);
     __set_PRIMASK(primask);
 }
@@ -77,50 +86,79 @@ void BladeTelemetry_CloseIdleWindow(void)
 void BladeTelemetry_DriveUartIRQ(void)
 {
     uint32_t status = USART1->SR;
-    if (status & (USART_SR_RXNE | USART_SR_IDLE | BLADE_UART_ERRORS)) {
-        uint8_t byte = (uint8_t)USART1->DR;
-        if (status & BLADE_UART_ERRORS) {
-            s_last_driver_rx = s_millis;
-            s_poll.used = 0U;
-        } else if (status & USART_SR_RXNE) {
-            s_last_driver_rx = s_millis;
-            BladePoll_Input(&s_poll, byte, s_last_driver_rx);
-        }
-    }
+    uint8_t byte;
+    if (!(status & (USART_SR_RXNE | USART_SR_IDLE | BLADE_UART_ERRORS))) return;
+    byte = (uint8_t)USART1->DR;
+    if (!(status & (USART_SR_RXNE | BLADE_UART_ERRORS))) return;
 
-    if ((status & USART_SR_TXE) && (USART1->CR1 & USART_CR1_TXEIE)) {
-        USART1->DR = s_query[s_query_index++];
-        if (s_query_index == sizeof(s_query)) {
-            USART1->CR1 &= (uint16_t)~USART_CR1_TXEIE;
-            BladePoll_QuerySent(&s_poll, s_millis);
+    s_last_driver_rx = s_millis;
+    if (status & USART_SR_RXNE) ++g_blade_rx_byte_count;
+    if (status & BLADE_UART_ERRORS) {
+        MotorUartRx_MarkError(&s_rx);
+        ++g_blade_rx_error_count;
+        return;
+    }
+    if (!MotorUartRx_Push(&s_rx, byte, s_last_driver_rx)) ++g_blade_rx_error_count;
+}
+
+static void ProcessDriveRx(void)
+{
+    /* Bound each pass even if bytes continue arriving. TIM4 also snapshots s_poll. */
+    uint16_t remaining = MotorUartRx_Count(&s_rx);
+    uint32_t primask = __get_PRIMASK();
+    if (remaining > BLADE_RX_SERVICE_LIMIT) remaining = BLADE_RX_SERVICE_LIMIT;
+    for (;;) {
+        uint8_t byte;
+        uint32_t tick;
+        __disable_irq();
+        if (MotorUartRx_TakeError(&s_rx)) {
+            BladePoll_Pause(&s_poll, s_millis);
+            __set_PRIMASK(primask);
+            return;
         }
+        if (!remaining || !MotorUartRx_Pop(&s_rx, &byte, &tick)) {
+            __set_PRIMASK(primask);
+            return;
+        }
+        if (BladePoll_Input(&s_poll, byte, tick)) ++g_blade_reply_count;
+        --remaining;
+        __set_PRIMASK(primask);
+    }
+}
+
+void BladeTelemetry_ServiceIdle(void)
+{
+    uint8_t query;
+    uint32_t now, primask;
+    ProcessDriveRx();
+    primask = __get_PRIMASK();
+    __disable_irq();
+    now = s_millis;
+    query = MotorUartRx_Count(&s_rx) == 0U &&
+            (USART1->SR & (USART_SR_TC | USART_SR_RXNE | BLADE_UART_ERRORS)) == USART_SR_TC &&
+            BladePoll_StartQuery(&s_poll, now, s_last_driver_rx);
+    __set_PRIMASK(primask);
+    if (query) {
+        X_V5_Read_Sys_Params(BLADE_DRIVE_ADDRESS, X_S_VEL);
+        ++g_blade_query_count;
     }
 }
 
 void TIM4_IRQHandler(void)
 {
-    uint32_t now, primask;
-    uint8_t report_due;
+    uint32_t now;
     BladeSnapshot sample;
     if (TIM_GetITStatus(TIM4, TIM_IT_Update) == RESET) return;
     TIM_ClearITPendingBit(TIM4, TIM_IT_Update);
     now = ++s_millis;
 
-    report_due = (uint8_t)(now - s_last_report >= BLADE_REPORT_INTERVAL_MS &&
-                           (USART3->SR & USART_SR_TC) && !(USART3->CR1 & USART_CR1_TXEIE));
-    primask = __get_PRIMASK();
-    __disable_irq();
-    if (s_poll.idle_open &&
-        (USART1->SR & (USART_SR_TC | USART_SR_RXNE | BLADE_UART_ERRORS)) == USART_SR_TC &&
-        BladePoll_StartQuery(&s_poll, now, s_last_driver_rx)) {
-        s_query_index = 0U;
-        USART1->CR1 |= USART_CR1_TXEIE;
-    }
-    if (report_due) BladePoll_Snapshot(&s_poll, now, s_sequence++, &sample);
-    __set_PRIMASK(primask);
-
-    if (report_due) {
+    if (now - s_last_report >= BLADE_REPORT_INTERVAL_MS) {
+        BladePoll_Snapshot(&s_poll, now, s_sequence, &sample);
+        g_blade_rpm_x10 = sample.rpm;
+        g_blade_valid = sample.status & BLADE_STATUS_VALID;
+        if (!(USART3->SR & USART_SR_TC) || (USART3->CR1 & USART_CR1_TXEIE)) return;
         s_last_report = now;
+        ++s_sequence;
         BladeFrame_Build(s_report, &sample);
         s_report_index = 0U;
         USART3->CR1 |= USART_CR1_TXEIE;

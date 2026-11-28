@@ -340,7 +340,7 @@
               <MiscControls></MiscControls>
               <Define>USE_STDPERIPH_DRIVER</Define>
               <Undefine></Undefine>
-              <IncludePath>..\APP;..\BSP;..\CMSIS;..\LIB\STM32F10x_StdPeriph_Lib_V3.5.0\inc;..\DRIVERS;..\Hardware\inc</IncludePath>
+              <IncludePath>..\APP;..\BSP;..\CMSIS;..\LIB\STM32F10x_StdPeriph_Lib_V3.5.0\inc;..\DRIVERS;..\Hardware\inc;..\..\shared\motor_feedback</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -422,7 +422,7 @@
             <File>
               <FileName>motor_poll.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\BSP\motor_poll.c</FilePath>
+              <FilePath>..\..\shared\motor_feedback\motor_poll.c</FilePath>
             </File>
             <File>
               <FileName>motor_telemetry.c</FileName>

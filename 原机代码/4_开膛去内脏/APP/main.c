@@ -108,7 +108,7 @@ int main(void)
 
         Process_Discharge_Command();
         BladeTelemetry_OpenIdleWindow();
-        delay_ms(100);
+        delay_ms_with_service(100, BladeTelemetry_ServiceIdle);
         BladeTelemetry_CloseIdleWindow();
     }
 }

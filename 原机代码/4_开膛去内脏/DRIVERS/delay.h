@@ -13,6 +13,7 @@
 **********************************************************/
 
 void delay_ms(int32_t i32Cnt);
+void delay_ms_with_service(int32_t i32Cnt, void (*service)(void));
 void delay_cnt(int32_t i32Cnt);
 
 #endif

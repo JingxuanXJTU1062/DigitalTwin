@@ -38,7 +38,6 @@ int main(void)
     assert(!BladeRx_CopyFrame(relayed));
     BladePoll_Open(&poll, 10U);
     assert(BladePoll_StartQuery(&poll, 30U, 0U));
-    BladePoll_QuerySent(&poll, 30U);
     for (i = 0U; i < sizeof(reply); ++i) BladePoll_Input(&poll, reply[i], 34U);
     BladePoll_Snapshot(&poll, 100U, 77U, &sample);
     BladeFrame_Build(original, &sample);

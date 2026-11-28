@@ -1,30 +1,23 @@
 #include "usart.h"
 #include "motor_telemetry.h"
 
-#define MOTOR_RX_SIZE 128U
-static volatile uint8_t s_rx[MOTOR_RX_SIZE];
-static volatile uint32_t s_rx_tick[MOTOR_RX_SIZE];
-static volatile uint16_t s_head, s_tail;
-static volatile uint8_t s_rx_error;
+#include "motor_uart_rx.h"
+
+static MotorUartRx s_rx;
 volatile uint32_t g_motor_rx_error_count;
 
 void USART1_IRQHandler(void)
 {
     uint32_t sr = USART1->SR;
     uint8_t byte;
-    uint16_t next;
     if (sr & (USART_SR_RXNE | USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE | USART_SR_IDLE)) {
         byte = (uint8_t)USART1->DR;
         if (sr & (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)) {
-            s_rx_error = 1U; ++g_motor_rx_error_count;
+            MotorUartRx_MarkError(&s_rx); ++g_motor_rx_error_count;
             return;
         }
         if (!(sr & USART_SR_RXNE)) return;
-        next = (uint16_t)((s_head + 1U) % MOTOR_RX_SIZE);
-        if (next == s_tail) { s_rx_error = 1U; ++g_motor_rx_error_count; return; }
-        s_rx[s_head] = byte;
-        s_rx_tick[s_head] = MotorTelemetry_Millis();
-        s_head = next;
+        if (!MotorUartRx_Push(&s_rx, byte, MotorTelemetry_Millis())) ++g_motor_rx_error_count;
     }
 }
 
@@ -33,19 +26,14 @@ uint8_t usart_TakeRxError(void)
     uint8_t error;
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
-    error = s_rx_error;
-    if (error) { s_tail = s_head; s_rx_error = 0U; }
+    error = MotorUartRx_TakeError(&s_rx);
     __set_PRIMASK(primask);
     return error;
 }
 
 uint8_t usart_ReadByte(uint8_t *byte, uint32_t *received_ms)
 {
-    uint16_t tail = s_tail;
-    if (tail == s_head) return 0U;
-    *byte = s_rx[tail]; *received_ms = s_rx_tick[tail];
-    s_tail = (uint16_t)((tail + 1U) % MOTOR_RX_SIZE);
-    return 1U;
+    return MotorUartRx_Pop(&s_rx, byte, received_ms);
 }
 
 void usart_SendByte(uint16_t data)
