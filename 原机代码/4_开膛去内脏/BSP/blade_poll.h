@@ -4,13 +4,14 @@
 #include "blade_frame.h"
 #include "motor_poll.h"
 
-#define BLADE_DRIVE_ADDRESS  0x03U
+#define BLADE_DRIVE_ADDRESS   0x03U
+#define GUTTING_DRIVE_COUNT   3U
 
 typedef struct {
     MotorPoll motor;
     uint32_t idle_started_ms;
-    uint32_t age_updated_ms;
-    uint16_t sample_age_ms;
+    uint32_t age_updated_ms[GUTTING_DRIVE_COUNT];
+    uint16_t sample_age_ms[GUTTING_DRIVE_COUNT];
     uint8_t idle_open;
     uint8_t queried;
 } BladePoll;

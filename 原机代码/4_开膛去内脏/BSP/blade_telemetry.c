@@ -18,6 +18,11 @@ static uint16_t s_sequence;
 static uint8_t s_report_index;
 static uint8_t s_report[BLADE_FRAME_SIZE];
 
+volatile GuttingDriveFeedback g_gutting_drive[GUTTING_DRIVE_COUNT] = {
+    {.age_ms = BLADE_AGE_UNKNOWN},
+    {.age_ms = BLADE_AGE_UNKNOWN},
+    {.age_ms = BLADE_AGE_UNKNOWN}
+};
 volatile uint32_t g_blade_query_count;
 volatile uint32_t g_blade_rx_byte_count;
 volatile uint32_t g_blade_rx_error_count;
@@ -108,7 +113,7 @@ static void ProcessDriveRx(void)
     uint32_t primask = __get_PRIMASK();
     if (remaining > BLADE_RX_SERVICE_LIMIT) remaining = BLADE_RX_SERVICE_LIMIT;
     for (;;) {
-        uint8_t byte;
+        uint8_t byte, address;
         uint32_t tick;
         __disable_irq();
         if (MotorUartRx_TakeError(&s_rx)) {
@@ -120,7 +125,11 @@ static void ProcessDriveRx(void)
             __set_PRIMASK(primask);
             return;
         }
-        if (BladePoll_Input(&s_poll, byte, tick)) ++g_blade_reply_count;
+        address = BladePoll_Input(&s_poll, byte, tick);
+        if (address) {
+            ++g_gutting_drive[address - 1U].reply_count;
+            if (address == BLADE_DRIVE_ADDRESS) ++g_blade_reply_count;
+        }
         --remaining;
         __set_PRIMASK(primask);
     }
@@ -128,19 +137,21 @@ static void ProcessDriveRx(void)
 
 void BladeTelemetry_ServiceIdle(void)
 {
-    uint8_t query;
+    uint8_t address = 0U;
     uint32_t now, primask;
     ProcessDriveRx();
     primask = __get_PRIMASK();
     __disable_irq();
     now = s_millis;
-    query = MotorUartRx_Count(&s_rx) == 0U &&
-            (USART1->SR & (USART_SR_TC | USART_SR_RXNE | BLADE_UART_ERRORS)) == USART_SR_TC &&
-            BladePoll_StartQuery(&s_poll, now, s_last_driver_rx);
+    if (MotorUartRx_Count(&s_rx) == 0U &&
+        (USART1->SR & (USART_SR_TC | USART_SR_RXNE | BLADE_UART_ERRORS)) == USART_SR_TC) {
+        address = BladePoll_StartQuery(&s_poll, now, s_last_driver_rx);
+    }
     __set_PRIMASK(primask);
-    if (query) {
-        X_V5_Read_Sys_Params(BLADE_DRIVE_ADDRESS, X_S_VEL);
-        ++g_blade_query_count;
+    if (address) {
+        X_V5_Read_Sys_Params(address, X_S_VEL);
+        ++g_gutting_drive[address - 1U].query_count;
+        if (address == BLADE_DRIVE_ADDRESS) ++g_blade_query_count;
     }
 }
 
@@ -153,7 +164,13 @@ void TIM4_IRQHandler(void)
     now = ++s_millis;
 
     if (now - s_last_report >= BLADE_REPORT_INTERVAL_MS) {
+        uint8_t i;
         BladePoll_Snapshot(&s_poll, now, s_sequence, &sample);
+        for (i = 0U; i < GUTTING_DRIVE_COUNT; ++i) {
+            g_gutting_drive[i].rpm_x10 = s_poll.motor.rpm[i];
+            g_gutting_drive[i].age_ms = s_poll.sample_age_ms[i];
+            g_gutting_drive[i].valid = s_poll.sample_age_ms[i] <= BLADE_TIMEOUT_MS;
+        }
         g_blade_rpm_x10 = sample.rpm;
         g_blade_valid = sample.status & BLADE_STATUS_VALID;
         if (!(USART3->SR & USART_SR_TC) || (USART3->CR1 & USART_CR1_TXEIE)) return;
